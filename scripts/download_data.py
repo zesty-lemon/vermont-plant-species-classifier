@@ -1,65 +1,84 @@
-import torch
-import torchvision
-import torchvision.transforms as transforms
-import numpy as np
-import dataset_utils.file_operations
-from utils import dataset_utils
-
 """
-Downloading the data takes a long time
-This standalone script will pull from torchvision
-You can run it in the background (from terminal) while doing other work
+Download the iNaturalist 2021 images and annotations used by this project.
 
+Downloads into the data directory one level above the project root (../data):
+
+    ../data/2021_train/                         training images
+    ../data/2021_valid/                         validation images
+    ../data/2021_train_annotations/train.json   training annotations (GPS coordinates)
+    ../data/2021_valid_annotations/val.json     validation annotations
+
+Splits that are already present are skipped, so the script is safe to re-run.
+The full download is large (~230 GB) and takes several hours; run it in the
+background while doing other work.
+
+Usage (from the project root):
+    python -m scripts.download_data              # 2021_train + 2021_valid
+    python -m scripts.download_data --mini       # also download 2021_train_mini
 """
-# ------------ Initial Setup ------------
-# DATA_PATH = '/Volumes/giDrive' # External Volume
-DATA_PATH = '../data'  # Local Storage
-# Configure the device to use GPU (cuda) if available, otherwise MPS (mac) if available, otherwise fallback to CPU device_name = 'cpu'
-device_name = 'cpu' # Fallback to CPU
-if torch.cuda.is_available(): # Prefer CUDA
-    device_name = 'cuda'
-elif torch.backends.mps.is_available(): # Use METAL if CUDA is unavailable
-    device_name = 'mps'
+import argparse
+import sys
+from pathlib import Path
 
-# Set Device
-device = torch.device(device_name)
+from torchvision.datasets import INaturalist
+from torchvision.datasets.utils import download_and_extract_archive
 
-# Print the device being used to verify GPU acceleration
-print(f"Using device: {device}")
+# Allow running as a plain script as well as with `python -m`
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-# Initialize a dictionary to store and compare results from different experiments
-results = {}
+from config import constants as c  # noqa: E402
 
-# Set manual seeds for both PyTorch and NumPy to ensure reproducible results
-torch.manual_seed(42)
-np.random.seed(42)
+ANNOTATION_URL = "https://ml-inat-competition-datasets.s3.amazonaws.com/2021/{name}.json.tar.gz"
 
-# ------------ Load Data ------------
-print("------ BEGIN Loading Data ------")
-# Define the data transformations for testing: No augmentation needed
-test_transform = transforms.Compose([
-    transforms.ToTensor(),
-    transforms.Normalize((0.5,), (0.5,))
-])
+# dataset version -> annotation file name inside the archive
+ANNOTATION_FILES = {
+    c.FULL_DATASET: "train",
+    c.VAL_DATASET: "val",
+    c.MINI_DATASET: "train_mini",
+}
 
-# Transform images to resnet standard
-transfer_transform = transforms.Compose([
-    transforms.Resize((224,224)), # Resize to ImageNet standard
-    transforms.Grayscale(num_output_channels=3), # Convert to 3-channel RGB
-    transforms.RandomHorizontalFlip(),
-    transforms.ToTensor(),
-    transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]) # ImageNet stats
-])
 
-# Delete any lingering MacOS Preview Files (these break the torchvision loaders)
-dataset_utils.delete_ds_store(DATA_PATH)
+def download_images(data_dir: Path, version: str) -> None:
+    """Download and extract one split's images to data_dir/<version> (skipped if present)."""
+    print(f"------ Images: {version} ------")
+    INaturalist(root=str(data_dir), version=version, target_type="full", download=True)
 
-# Download and load the full training dataset
-full_dataset = torchvision.datasets.INaturalist(root=DATA_PATH,
-                                             version='2021_valid',
-                                             target_type="full",
-                                             transform = transfer_transform,
-                                             download = True)
 
-# Print dataset sizes to verify loading
-print("------ END Loading Data ------")
+def download_annotations(data_dir: Path, version: str) -> None:
+    """Download and extract one split's annotation JSON to data_dir/<version>_annotations/."""
+    name = ANNOTATION_FILES[version]
+    target_dir = data_dir / f"{version}_annotations"
+    if (target_dir / f"{name}.json").exists():
+        print(f"------ Annotations: {version} (already present) ------")
+        return
+
+    print(f"------ Annotations: {version} ------")
+    download_and_extract_archive(ANNOTATION_URL.format(name=name),
+                                 download_root=str(target_dir),
+                                 remove_finished=True)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Download iNaturalist 2021 data for the species classifier.")
+    parser.add_argument("--mini", action="store_true", help="also download the 2021_train_mini split")
+    parser.add_argument("--data-dir", type=Path, default=c.LOCAL_DATA_DIR,
+                        help=f"where to store the data (default: {c.LOCAL_DATA_DIR})")
+    args = parser.parse_args()
+
+    versions = [c.FULL_DATASET, c.VAL_DATASET]
+    if args.mini:
+        versions.append(c.MINI_DATASET)
+
+    data_dir = args.data_dir.resolve()
+    data_dir.mkdir(parents=True, exist_ok=True)
+    print(f"Downloading to {data_dir}")
+
+    for version in versions:
+        download_images(data_dir, version)
+        download_annotations(data_dir, version)
+
+    print("------ Download complete ------")
+
+
+if __name__ == "__main__":
+    main()
